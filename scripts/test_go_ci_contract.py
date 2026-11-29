@@ -147,6 +147,19 @@ if name == 'docker' and sys.argv[1] == 'run':
         self.assertNotEqual(status, 0)
         self.assertFalse(any(c[:2] == ['docker', 'run'] for c in calls))
 
+    def test_host_test_timeout_is_validated_and_bounds_the_job(self):
+        # YAML 1.1 reads the bare key `on` as boolean true; JSON then spells it "true".
+        inputs = (WORKFLOW.get('on') or WORKFLOW['true'])['workflow_call']['inputs']
+        self.assertEqual(inputs['test-timeout']['default'], '10m')
+        self.assertEqual(inputs['test-job-timeout-minutes']['default'], 20)
+        self.assertEqual(WORKFLOW['jobs']['test']['timeout-minutes'],
+                         '${{ inputs.test-job-timeout-minutes }}')
+        step = next(s for s in STEPS if s.get('name') == 'Test (race + coverage)')
+        self.assertEqual(step['env']['TEST_TIMEOUT'], '${{ inputs.test-timeout }}')
+        self.assertNotIn('inputs.test-timeout', step['run'])
+        self.assertLess(step['run'].index('=~'), step['run'].index('go test'))
+        self.assertIn('-timeout "$TEST_TIMEOUT"', step['run'])
+
 
 if __name__ == '__main__':
     unittest.main()
