@@ -67,6 +67,14 @@ on:
         description: "Run go test -bench on push-to-main only (off by default to save minutes)."
         type: boolean
         default: false
+      test-timeout:
+        description: "Per-package go test -timeout (a Go duration such as 10m or 30m). The default, 10m, is Go's own. Raise it for a repo whose largest package needs longer under -race on a hosted runner; it bounds each package, not the job."
+        type: string
+        default: "10m"
+      test-job-timeout-minutes:
+        description: "Bound on the whole Test job. Raise together with test-timeout: packages run in parallel, but one slow package still has to fit inside the job."
+        type: number
+        default: 20
 
 permissions:
   contents: read
@@ -80,7 +88,7 @@ jobs:
     # deadlocks, a module fetch that hangs on a broken proxy, a Windows runner
     # waiting on a prompt nobody will answer — each of those otherwise holds a
     # runner until a human notices, across every repository calling this bar.
-    timeout-minutes: 20
+    timeout-minutes: ${{ inputs.test-job-timeout-minutes }}
     defaults:
       run:
         working-directory: ${{ inputs.working-directory }}
@@ -185,7 +193,17 @@ jobs:
       - name: Test (race + coverage)
         if: steps.execution.outputs.mode == 'host'
         shell: bash
-        run: go test -count=1 -race -covermode=atomic -coverprofile=coverage.out ./...
+        # The timeout arrives through env and is checked before use: it is a
+        # caller-supplied string, and interpolating it into the command line
+        # would let a caller inject shell.
+        env:
+          TEST_TIMEOUT: ${{ inputs.test-timeout }}
+        run: |
+          if ! [[ "$TEST_TIMEOUT" =~ ^[0-9]+(s|m|h)$ ]]; then
+            echo "::error::test-timeout must be a Go duration like 10m or 30m, got '$TEST_TIMEOUT'"
+            exit 1
+          fi
+          go test -count=1 -race -timeout "$TEST_TIMEOUT" -covermode=atomic -coverprofile=coverage.out ./...
       - name: Coverage gate
         if: steps.execution.outputs.mode == 'host' && inputs.coverage && runner.os == 'Linux'
         run: |
