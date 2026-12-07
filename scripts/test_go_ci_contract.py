@@ -1,4 +1,5 @@
 """Exercise the workflow's actual decision script without a runner or network."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -92,15 +93,42 @@ class TestContractSelection(unittest.TestCase):
         script = next(s for s in STEPS if s.get('name') == 'Run signed offline test contract')['run']
         for required in ['cosign verify --certificate-identity',
                          '--certificate-oidc-issuer https://token.actions.githubusercontent.com',
-                         '.[0].Id == $config', '--network none --user 10001:10001',
+                         '.config.digest == $config', '.[0].Id == $config',
+                         '--pull never --network none --user 10001:10001',
                          'test -s coverage.out']:
             self.assertIn(required, script)
-        self.assertLess(script.index('cosign verify'), script.index('docker pull'))
+        self.assertLess(script.index('cosign verify'), script.index('imagetools inspect --raw'))
+        self.assertLess(script.index('imagetools inspect --raw'), script.index('docker pull'))
         self.assertLess(script.index('docker image inspect'), script.index('docker run'))
 
 
 class TestContainerBoundary(unittest.TestCase):
-    def run_contract(self, signature_ok=True, config_ok=True):
+    # The registry's view of the pinned image: the exact manifest bytes, whose
+    # sha256 is the digest the contract pins, naming the reviewed config.
+    MANIFEST = json.dumps({
+        'schemaVersion': 2,
+        'mediaType': 'application/vnd.oci.image.manifest.v1+json',
+        'config': {'mediaType': 'application/vnd.oci.image.config.v1+json',
+                   'digest': CONTRACT['config_id'], 'size': 1234},
+        'layers': [],
+    }, separators=(',', ':'))
+
+    @classmethod
+    def manifest_digest(cls, manifest):
+        return 'sha256:' + hashlib.sha256(manifest.encode()).hexdigest()
+
+    def run_contract(self, signature_ok=True, manifest=None, pinned=None, inspect_id='config'):
+        """Run the step against stubbed tools.
+
+        manifest: bytes the registry returns (default: the reviewed manifest).
+        pinned:   the digest the contract pins (default: the reviewed manifest's).
+        inspect_id: what the local store reports as the image ID: 'config' for the
+                  classic store, 'manifest' for the containerd store, or a literal.
+        """
+        manifest = self.MANIFEST if manifest is None else manifest
+        pinned = pinned or self.manifest_digest(self.MANIFEST)
+        contract = dict(CONTRACT, image='ghcr.io/example/test@' + pinned)
+        local_id = {'config': CONTRACT['config_id'], 'manifest': pinned}.get(inspect_id, inspect_id)
         script = next(s for s in STEPS if s.get('name') == 'Run signed offline test contract')['run']
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -113,6 +141,8 @@ with open(os.environ['CALLS'], 'a') as out:
     out.write(json.dumps([name] + sys.argv[1:]) + '\n')
 if name == 'cosign' and os.environ['SIGNATURE_OK'] != 'true':
     sys.exit(1)
+if name == 'docker' and sys.argv[1:5] == ['buildx', 'imagetools', 'inspect', '--raw']:
+    sys.stdout.write(os.environ['MANIFEST'])
 if name == 'docker' and sys.argv[1:3] == ['image', 'inspect']:
     print(json.dumps([{'Id': os.environ['INSPECT_ID'], 'Os': 'linux', 'Architecture': 'amd64'}]))
 if name == 'docker' and sys.argv[1] == 'run':
@@ -122,28 +152,64 @@ if name == 'docker' and sys.argv[1] == 'run':
             for name in ['cosign', 'docker', 'sudo']:
                 (root / name).symlink_to(stub)
             env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
-                       CONTRACT=json.dumps(CONTRACT), GITHUB_WORKSPACE=d,
+                       CONTRACT=json.dumps(contract), GITHUB_WORKSPACE=d,
                        CALLS=str(calls), SIGNATURE_OK=str(signature_ok).lower(),
-                       INSPECT_ID=CONTRACT['config_id'] if config_ok else 'sha256:' + 'd' * 64)
+                       MANIFEST=manifest, INSPECT_ID=local_id)
             result = subprocess.run(['bash', '-c', script], cwd=d, env=env,
                                     capture_output=True, text=True, check=False)
             return result.returncode, [json.loads(line) for line in calls.read_text().splitlines()]
 
-    def test_verified_image_executes_offline_non_root(self):
-        status, calls = self.run_contract()
+    def assert_runs_offline_non_root(self, inspect_id, want_ref):
+        status, calls = self.run_contract(inspect_id=inspect_id)
         self.assertEqual(status, 0)
-        self.assertEqual([c[0] for c in calls], ['cosign', 'docker', 'docker', 'sudo', 'docker'])
+        self.assertEqual([c[:2] for c in calls],
+                         [['cosign', 'verify'], ['docker', 'buildx'], ['docker', 'pull'],
+                          ['docker', 'image'], ['sudo', 'chown'], ['docker', 'run']])
         run = calls[-1]
-        self.assertEqual(run[:9], ['docker', 'run', '--rm', '--network', 'none', '--user', '10001:10001', '--env', 'HOME=/tmp'])
-        self.assertEqual(run[-2:], [CONTRACT['config_id'], CONTRACT['command']])
+        self.assertEqual(run[:11], ['docker', 'run', '--rm', '--pull', 'never', '--network', 'none',
+                                    '--user', '10001:10001', '--env', 'HOME=/tmp'])
+        self.assertEqual(run[-2:], [want_ref, CONTRACT['command']])
+
+    def test_verified_image_executes_offline_non_root(self):
+        # Classic image store: the local image ID is the config digest.
+        self.assert_runs_offline_non_root('config', CONTRACT['config_id'])
+
+    def test_containerd_store_runs_the_pinned_manifest(self):
+        # containerd image store (Docker 29 default): the local image ID is the
+        # manifest digest, and no image is addressable by the config digest.
+        self.assert_runs_offline_non_root('manifest', self.manifest_digest(self.MANIFEST))
 
     def test_untrusted_signature_never_pulls_or_executes(self):
         status, calls = self.run_contract(signature_ok=False)
         self.assertNotEqual(status, 0)
         self.assertEqual([c[0] for c in calls], ['cosign'])
 
+    def test_manifest_not_matching_the_pin_never_pulls(self):
+        # A registry answer whose bytes do not hash to the pinned digest cannot
+        # vouch for the config it names.
+        tampered = self.MANIFEST.replace('"size":1234', '"size":1235')
+        status, calls = self.run_contract(manifest=tampered)
+        self.assertNotEqual(status, 0)
+        self.assertFalse(any(c[:2] in (['docker', 'pull'], ['docker', 'run']) for c in calls))
+
     def test_wrong_image_config_never_executes(self):
-        status, calls = self.run_contract(config_ok=False)
+        # The pinned manifest is genuine but names a config nobody reviewed.
+        other = self.MANIFEST.replace(CONTRACT['config_id'], 'sha256:' + 'd' * 64)
+        status, calls = self.run_contract(manifest=other, pinned=self.manifest_digest(other))
+        self.assertNotEqual(status, 0)
+        self.assertFalse(any(c[:2] in (['docker', 'pull'], ['docker', 'run']) for c in calls))
+
+    def test_index_manifest_never_executes(self):
+        # A multi-platform index has no single config; it must not be accepted.
+        index = json.dumps({'schemaVersion': 2, 'manifests': [], 'config': {'digest': CONTRACT['config_id']}})
+        status, calls = self.run_contract(manifest=index, pinned=self.manifest_digest(index))
+        self.assertNotEqual(status, 0)
+        self.assertFalse(any(c[:2] == ['docker', 'run'] for c in calls))
+
+    def test_unbound_local_image_never_executes(self):
+        # The local store holds something that is neither the reviewed config
+        # nor the pinned manifest.
+        status, calls = self.run_contract(inspect_id='sha256:' + 'e' * 64)
         self.assertNotEqual(status, 0)
         self.assertFalse(any(c[:2] == ['docker', 'run'] for c in calls))
 

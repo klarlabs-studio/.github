@@ -229,12 +229,28 @@ jobs:
           identity=$(jq -r .signing_identity <<< "$CONTRACT")
           cosign verify --certificate-identity "$identity" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image" >/dev/null
+          digest=${image##*@}
+          # Bind the pinned manifest to the reviewed config from the manifest's
+          # own bytes. They must hash to the pinned digest, so the config they
+          # name is fixed by content addressing rather than by what the local
+          # image store chooses to report as an image ID.
+          manifest=$(mktemp)
+          docker buildx imagetools inspect --raw "$image" > "$manifest"
+          test "sha256:$(sha256sum "$manifest" | cut -d' ' -f1)" = "$digest"
+          jq -e --arg config "$config" \
+            '.schemaVersion == 2 and .manifests == null and .config.digest == $config' "$manifest" >/dev/null
           docker pull --platform "$platform" "$image"
-          docker image inspect "$image" | jq -e --arg config "$config" \
-            'length == 1 and .[0].Id == $config and .[0].Os == "linux" and .[0].Architecture == "amd64"'
+          # The classic image store reports the config digest as the image ID.
+          # The containerd image store (the default from Docker 29, e.g. on
+          # ubuntu-26.04 runners) reports the manifest digest, and has no image
+          # addressable by the config digest. Either ID binds the local image to
+          # the pair verified above; anything else fails closed.
+          id=$(docker image inspect "$image" | jq -er --arg config "$config" --arg digest "$digest" \
+            'select(length == 1 and (.[0].Id == $config or .[0].Id == $digest) and .[0].Os == "linux" and .[0].Architecture == "amd64") | .[0].Id')
           sudo chown -R 10001:10001 "$GITHUB_WORKSPACE"
-          docker run --rm --network none --user 10001:10001 --env HOME=/tmp \
-            --volume "$GITHUB_WORKSPACE:/workspace" "$config" "$command"
+          # Run exactly the inspected image: its ID, never a name to re-resolve.
+          docker run --rm --pull never --network none --user 10001:10001 --env HOME=/tmp \
+            --volume "$GITHUB_WORKSPACE:/workspace" "$id" "$command"
           test -s coverage.out
 
   lint:
