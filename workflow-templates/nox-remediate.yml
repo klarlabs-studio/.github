@@ -1,6 +1,6 @@
 # Thin caller for the shared klarlabs-studio nox remediation.
-# Drop this in as .github/workflows/nox-remediate.yml. All logic lives in the
-# reusable workflow — bump the pinned nox version there, once, org-wide.
+# Drop this in as .github/workflows/nox-remediate.yml.
+# See workflow-templates/nox-remediate.md in klarlabs-studio/.github for pin updates.
 name: Nox Remediate
 
 on:
@@ -8,13 +8,15 @@ on:
     - cron: "17 6 * * 1" # Mondays 06:17 UTC
   workflow_dispatch: {}
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 jobs:
   remediate:
-    uses: klarlabs-studio/.github/.github/workflows/nox-remediate.yml@main
-    secrets: inherit
+    uses: klarlabs-studio/.github/.github/workflows/nox-remediate.yml@820a360590e10f33fb02732b78a685507e40d5a4 # main
+    permissions:
+      contents: write
+      pull-requests: write
+    secrets:
+      NOX_TOKEN: ${{ secrets.NOX_TOKEN }}
     # with:
     #   include-major: true   # also apply major-version action bumps
