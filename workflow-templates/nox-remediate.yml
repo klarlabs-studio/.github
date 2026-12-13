@@ -12,7 +12,7 @@ permissions: {}
 
 jobs:
   remediate:
-    uses: klarlabs-studio/.github/.github/workflows/nox-remediate.yml@820a360590e10f33fb02732b78a685507e40d5a4 # main
+    uses: klarlabs-studio/.github/.github/workflows/nox-remediate.yml@bc55e4935e9e5822fef33f1a783fd5d4785cf75b # main
     permissions:
       contents: write
       pull-requests: write
