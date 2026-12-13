@@ -4,21 +4,8 @@
 # outdated / mutable GitHub Actions pins, applies the fixes, and opens a single
 # PR; the org-wide auto-merge lands it once CI is green.
 #
-# Call it from a repo with a thin wrapper (see nox-remediate-caller-example.yml):
-#
-#   on:
-#     schedule:
-#       - cron: "17 6 * * 1"
-#     workflow_dispatch: {}
-#   permissions:
-#     contents: write
-#     pull-requests: write
-#   jobs:
-#     remediate:
-#       uses: klarlabs-studio/.github/.github/workflows/nox-remediate.yml@main
-#       secrets: inherit
-#
-# Bump nox-version / nox-sha256 here once; every caller picks it up.
+# See workflow-templates/nox-remediate.yml for the pinned caller and
+# workflow-templates/nox-remediate.md for pin updates.
 on:
   workflow_call:
     inputs:
@@ -36,12 +23,10 @@ on:
         default: false
     secrets:
       NOX_TOKEN:
-        description: "PAT with contents+pull-requests+workflows write. Required to push remediation of .github/workflows/* (the default GITHUB_TOKEN can't). Falls back to GITHUB_TOKEN for dependency-only remediation."
+        description: "Optional caller PAT with Contents, Pull requests, and Workflows write access to the caller repository. Enables workflow-file updates and unattended PR checks. Dependency-only remediation can use the built-in GITHUB_TOKEN."
         required: false
 
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 
 concurrency:
   group: nox-remediate-${{ github.ref }}
@@ -50,15 +35,15 @@ concurrency:
 jobs:
   remediate:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # Push the remediation branch and merge the PR.
+      pull-requests: write # Manage labels, create the PR, and enable auto-merge.
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           fetch-depth: 0
-          # The default GITHUB_TOKEN cannot push changes to .github/workflows/*
-          # (GitHub blocks it without the `workflows` scope), and remediating
-          # action pins edits workflow files. NOX_TOKEN (org secret, flows in
-          # via `secrets: inherit`) is a PAT with that scope; falls back to
-          # GITHUB_TOKEN (fine for dependency-only remediation).
+          # GitHub requires Workflows write to push action-pin changes.
+          # Callers can pass NOX_TOKEN explicitly for that access.
           token: ${{ secrets.NOX_TOKEN || github.token }}
           persist-credentials: true
 
@@ -84,7 +69,7 @@ jobs:
 
       - name: Scan + remediate (dependencies + GitHub Actions pins)
         env:
-          GITHUB_TOKEN: ${{ secrets.NOX_TOKEN || secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.NOX_TOKEN || github.token }}
           INCLUDE_MAJOR: ${{ inputs.include-major }}
         run: |
           # Scan output goes to RUNNER_TEMP, never the working tree: `-output .`
