@@ -61,7 +61,7 @@ jobs:
           NOX_VERSION: ${{ inputs.nox-version }}
           NOX_SHA256: ${{ inputs.nox-sha256 }}
         run: |
-          curl -sL -o nox.tar.gz \
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o nox.tar.gz \
             "https://github.com/nox-hq/nox/releases/download/v${NOX_VERSION}/nox_${NOX_VERSION}_linux_amd64.tar.gz"
           echo "${NOX_SHA256}  nox.tar.gz" | sha256sum -c -
           tar xzf nox.tar.gz && sudo mv nox /usr/local/bin/ && nox version
