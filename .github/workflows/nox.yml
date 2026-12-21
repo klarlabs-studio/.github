@@ -30,11 +30,11 @@ on:
       nox-version:
         description: "nox release version (no leading v). Leave unset; scripts/nox-pin.sh keeps it current."
         type: string
-        default: "1.72.0"
+        default: "1.72.1"
       nox-sha256:
         description: "sha256 of nox_<version>_linux_amd64.tar.gz (verify on bump)."
         type: string
-        default: "e31e8408a50ca49e90dbada2557455a264c87d96d0e98abb6afde36b03f7dcf3"
+        default: "839fc29a710b13b7837ad57f5318e0a531d77b189f7fdd987b22f9924719f3de"
       nox-strict:
         description: "Fail on net-new critical/high even before a baseline exists. Default: gate only once a baseline is committed."
         type: boolean
