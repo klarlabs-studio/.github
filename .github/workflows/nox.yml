@@ -61,10 +61,24 @@ jobs:
           NOX_VERSION: ${{ inputs.nox-version }}
           NOX_SHA256: ${{ inputs.nox-sha256 }}
         run: |
-          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o nox.tar.gz \
+          # Outside the checkout: the archive holds its own README.md and
+          # LICENSE, which would replace the project's and be scanned instead.
+          tmp="$(mktemp -d)"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "$tmp/nox.tar.gz" \
             "https://github.com/nox-hq/nox/releases/download/v${NOX_VERSION}/nox_${NOX_VERSION}_linux_amd64.tar.gz"
-          echo "${NOX_SHA256}  nox.tar.gz" | sha256sum -c -
-          tar xzf nox.tar.gz && sudo mv nox /usr/local/bin/ && nox version
+          echo "${NOX_SHA256}  $tmp/nox.tar.gz" | sha256sum -c -
+          tar xzf "$tmp/nox.tar.gz" -C "$tmp" nox
+          sudo mv "$tmp/nox" /usr/local/bin/ && nox version
+      - name: The checkout is still the project's own
+        # The scan has to read what was committed. An install step that writes
+        # into the checkout changes the result without anybody noticing.
+        run: |
+          changed="$(git status --porcelain)"
+          if [ -n "$changed" ]; then
+            echo "::error::A step before the scan changed the checkout:"
+            echo "$changed"
+            exit 1
+          fi
       - name: Install cosign
         # nox verifies plugin signatures by shelling out to cosign. Without
         # it, signed plugins can't be promoted past "unverified" and install
