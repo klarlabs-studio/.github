@@ -30,11 +30,11 @@ on:
       nox-version:
         description: "nox release version (no leading v). Leave unset; scripts/nox-pin.sh keeps it current."
         type: string
-        default: "1.75.1"
+        default: "1.75.2"
       nox-sha256:
         description: "sha256 of nox_<version>_linux_amd64.tar.gz (verify on bump)."
         type: string
-        default: "1cdc09963b9975428fb01218ed39b1b928c2de9880b32e8ebb183103ab88fb99"
+        default: "b36355d94e7d898280844f66b6987a5c1317b9f4d8c3db5fc806aaf0653955cf"
       nox-strict:
         description: "Fail on net-new critical/high even before a baseline exists. Default: gate only once a baseline is committed."
         type: boolean
@@ -113,8 +113,8 @@ jobs:
         # missing findings.json, a required analyzer that did not run, a
         # code-security family (HARDEN/PERM/CRYPTO/MEMSAFE) at any severity, and
         # net-new critical/high above a committed baseline. A repo without a
-        # baseline stays report-only unless nox-strict is set; a baseline that
-        # matches nothing is fingerprint drift and fails. Classifying
+        # baseline stays report-only unless nox-strict is set. A baseline that
+        # matches nothing is only named (nox 1.75.2). Classifying
         # degradations in nox, not in jq, is what keeps advisory notes (an
         # unpinned base image, a missing lockfile) from failing builds.
         #

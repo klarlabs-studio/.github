@@ -12,11 +12,11 @@ on:
       nox-version:
         description: "nox release version (no leading v)."
         type: string
-        default: "1.75.1"
+        default: "1.75.2"
       nox-sha256:
         description: "sha256 of nox_<version>_linux_amd64.tar.gz (verify on bump)."
         type: string
-        default: "1cdc09963b9975428fb01218ed39b1b928c2de9880b32e8ebb183103ab88fb99"
+        default: "b36355d94e7d898280844f66b6987a5c1317b9f4d8c3db5fc806aaf0653955cf"
       include-major:
         description: "Allow major-version action bumps (off by default; majors are surfaced but held)."
         type: boolean
