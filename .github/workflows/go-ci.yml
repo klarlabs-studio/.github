@@ -34,11 +34,11 @@ on:
       nox-version:
         description: "nox release version (no leading v)."
         type: string
-        default: "1.75.0"
+        default: "1.75.1"
       nox-sha256:
         description: "sha256 of nox_<version>_linux_amd64.tar.gz (verify on bump)."
         type: string
-        default: "ecc7c32180b6c07066eebc37f8c8f2b0657d59b3176bb835511501de4c73a60a"
+        default: "1cdc09963b9975428fb01218ed39b1b928c2de9880b32e8ebb183103ab88fb99"
       govulncheck-version:
         description: "govulncheck version. Pinned like every other tool here: @latest would make the gate's behaviour a function of the day it ran."
         type: string
