@@ -227,5 +227,84 @@ if name == 'docker' and sys.argv[1] == 'run':
         self.assertIn('-timeout "$TEST_TIMEOUT"', step['run'])
 
 
+class TestOneRaceRun(unittest.TestCase):
+    """coverage-single-run: every test once, floors read from that run."""
+
+    CONFIG = 'policy:\n  domains:\n    - match: [./cmd/...]\n    - match: [./a/..., ./cmd/...]\n'
+    STEP = next(s for s in STEPS if s.get('name') == 'Test and coverage (one race run)')
+
+    def run_step(self, config=CONFIG, timeout='30m', failing='none'):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            if config is not None:
+                (root / '.coverctl.yaml').write_text(config)
+            for tool in ('go', 'coverctl'):
+                (root / 'bin').mkdir(exist_ok=True)
+                fake = root / 'bin' / tool
+                fake.write_text('#!/bin/sh\necho "%s $*" >> calls\ncase "%s $*" in "$FAILING"*) exit 1;; esac\n' % (tool, tool))
+                fake.chmod(0o755)
+            env = {'PATH': f"{root / 'bin'}:/usr/bin:/bin", 'TEST_TIMEOUT': timeout, 'FAILING': failing,
+                   'COVERCTL_VERSION': self.STEP['env']['COVERCTL_VERSION']}
+            result = subprocess.run(['bash', '-c', self.STEP['run']], cwd=d, env=env,
+                                    text=True, capture_output=True, check=False)
+            calls = root / 'calls'
+            return result.returncode, calls.read_text().splitlines() if calls.exists() else []
+
+    def test_is_off_by_default_and_leaves_the_two_runs_alone(self):
+        inputs = (WORKFLOW.get('on') or WORKFLOW['true'])['workflow_call']['inputs']
+        self.assertIs(inputs['coverage-single-run']['default'], False)
+        # Most callers use this file at main: with the switch off, the commands
+        # stay byte for byte what they were before it existed.
+        for name, digest in (('Test (race + coverage)', '5aaa7ad110f93e2dea58f82fb8a914632a8922e2a7d71c3c040667d45b1f3adf'), ('Coverage gate', '6eb8064b0a635e99762b8626da71339ec5d2d3093d0bc55cf8eeae3a3c50f507')):
+            run = next(s for s in STEPS if s.get('name') == name)['run']
+            self.assertEqual(hashlib.sha256(run.encode()).hexdigest(), digest, name)
+
+    def test_exactly_one_way_runs(self):
+        old = [next(s for s in STEPS if s.get('name') == n)['if'] for n in ('Test (race + coverage)', 'Coverage gate')]
+
+        def holds(condition, mode, coverage, single, system):
+            for name, value in (('steps.execution.outputs.mode', mode), ('inputs.coverage-single-run', single),
+                                ('inputs.coverage', coverage), ('runner.os', system)):
+                condition = condition.replace(name, repr(value))
+            return eval(condition.replace('&&', ' and ').replace('||', ' or ').replace('!(', 'not (')
+                        .replace('!True', 'not True').replace('!False', 'not False'), {})
+
+        for mode in ('host', 'container', 'reuse'):
+            for coverage in (True, False):
+                for single in (True, False):
+                    for system in ('Linux', 'macOS', 'Windows'):
+                        with self.subTest(mode=mode, coverage=coverage, single=single, system=system):
+                            args = (mode, coverage, single, system)
+                            one = mode == 'host' and coverage and single and system == 'Linux'
+                            self.assertEqual(holds(self.STEP['if'], *args), one)
+                            self.assertEqual(holds(old[0], *args), mode == 'host' and not one)
+                            self.assertEqual(holds(old[1], *args),
+                                             mode == 'host' and coverage and system == 'Linux' and not one)
+
+    def test_tests_run_once_with_a_pinned_coverctl(self):
+        self.assertRegex(self.STEP['env']['COVERCTL_VERSION'], r'^v\d+\.\d+\.\d+$')
+        self.assertEqual(self.run_step(), (0, [
+            'go install go.klarlabs.de/coverctl@' + self.STEP['env']['COVERCTL_VERSION'],
+            'coverctl check --validate',
+            'go test -count=1 -race -timeout 30m -covermode=atomic -coverpkg=./cmd/...,./a/... -coverprofile=coverage.out ./...',
+            'coverctl check --from-profile --profile=coverage.out',
+        ]))
+
+    def test_every_failure_turns_the_step_red(self):
+        for failing in ('go install', 'coverctl check --validate', 'go test', 'coverctl check --from-profile'):
+            with self.subTest(failing=failing):
+                status, calls = self.run_step(failing=failing)
+                self.assertNotEqual(status, 0)
+                self.assertTrue(calls[-1].startswith(failing))
+
+    def test_unusable_input_stops_before_the_tests(self):
+        for case in ({'config': None}, {'config': 'policy: {}\n'}, {'config': 'policy:\n  domains: []\n'},
+                     {'config': 'policy:\n  domains:\n    - match: ["./a b"]\n'}, {'timeout': '30m; true'}):
+            with self.subTest(case=case):
+                status, calls = self.run_step(**case)
+                self.assertNotEqual(status, 0)
+                self.assertEqual(calls, [])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -51,6 +51,10 @@ on:
         description: "Run the coverctl coverage gate (set false for repos without a threshold yet)."
         type: boolean
         default: true
+      coverage-single-run:
+        description: "Count coverage in the race run and check the floors from that profile, instead of running every test a second time for the coverage gate. Counts what other packages' tests reach, as the second run does (-coverpkg with the paths in .coverctl.yaml), so the values and floors keep their meaning. Needs coverage: true; only Linux checks floors. Off by default."
+        type: boolean
+        default: false
       test-container-contract:
         description: "Opt-in protected JSON: image (digest reference), config_id, platform (linux/amd64), command (absolute executable), signing_identity. The command must include the complete test and coverage gate. Empty preserves host tests."
         type: string
@@ -191,7 +195,7 @@ jobs:
       # nobody re-examines. Caching test results is worth nothing in CI anyway —
       # executing them is the entire point of the job.
       - name: Test (race + coverage)
-        if: steps.execution.outputs.mode == 'host'
+        if: steps.execution.outputs.mode == 'host' && !(inputs.coverage && inputs.coverage-single-run && runner.os == 'Linux')
         shell: bash
         # The timeout arrives through env and is checked before use: it is a
         # caller-supplied string, and interpolating it into the command line
@@ -205,10 +209,34 @@ jobs:
           fi
           go test -count=1 -race -timeout "$TEST_TIMEOUT" -covermode=atomic -coverprofile=coverage.out ./...
       - name: Coverage gate
-        if: steps.execution.outputs.mode == 'host' && inputs.coverage && runner.os == 'Linux'
+        if: steps.execution.outputs.mode == 'host' && inputs.coverage && runner.os == 'Linux' && !inputs.coverage-single-run
         run: |
           go install go.klarlabs.de/coverctl@latest
           coverctl check --profile=coverage.out
+      # coverage-single-run: the same tests and floors in one run. coverctl is
+      # pinned and installed first, so a broken install or config fails before
+      # the tests and not after them.
+      - name: Test and coverage (one race run)
+        if: steps.execution.outputs.mode == 'host' && inputs.coverage && inputs.coverage-single-run && runner.os == 'Linux'
+        shell: bash
+        env:
+          TEST_TIMEOUT: ${{ inputs.test-timeout }}
+          COVERCTL_VERSION: v1.21.0
+        run: |
+          set -euo pipefail
+          if ! [[ "$TEST_TIMEOUT" =~ ^[0-9]+(s|m|h)$ ]]; then
+            echo "::error::test-timeout must be a Go duration like 10m or 30m, got '$TEST_TIMEOUT'"
+            exit 1
+          fi
+          packages=$(ruby -ryaml -e 'puts YAML.load_file(ARGV[0])["policy"]["domains"].flat_map { |d| d["match"] }.uniq.join(",")' .coverctl.yaml)
+          if ! [[ "$packages" =~ ^[A-Za-z0-9_./,-]+$ ]]; then
+            echo "::error::no usable package paths under policy.domains in .coverctl.yaml, got '$packages'"
+            exit 1
+          fi
+          go install "go.klarlabs.de/coverctl@$COVERCTL_VERSION"
+          coverctl check --validate
+          go test -count=1 -race -timeout "$TEST_TIMEOUT" -covermode=atomic "-coverpkg=$packages" -coverprofile=coverage.out ./...
+          coverctl check --from-profile --profile=coverage.out
 
       - name: Install container signature verifier
         if: steps.execution.outputs.mode == 'container'
