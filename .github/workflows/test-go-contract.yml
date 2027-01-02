@@ -5,12 +5,14 @@ on:
       - '.github/workflows/go-ci.yml'
       - '.github/workflows/test-go-contract.yml'
       - 'scripts/test_go_ci_contract.py'
+      - 'scripts/test_go_ci_nox_reasons.py'
   push:
     branches: [main]
     paths:
       - '.github/workflows/go-ci.yml'
       - '.github/workflows/test-go-contract.yml'
       - 'scripts/test_go_ci_contract.py'
+      - 'scripts/test_go_ci_nox_reasons.py'
 permissions:
   contents: read
 jobs:
