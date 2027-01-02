@@ -47,6 +47,10 @@ on:
         description: "Fail on net-new critical/high even before a baseline exists. Default: gate only once a baseline is committed."
         type: boolean
         default: false
+      nox-require-reasons:
+        description: "Fail on every nox finding without a recorded reason, at any severity: a live finding, a baseline entry without a reason, a nox:ignore without `-- reason`, a VEX waiver without a justification. Adds to the net-new gate and changes nothing when off."
+        type: boolean
+        default: false
       coverage:
         description: "Run the coverctl coverage gate (set false for repos without a threshold yet)."
         type: boolean
@@ -500,6 +504,130 @@ jobs:
           [ "$NOX_STRICT" = "true" ] && strict=(--strict)
           nox ci-gate --input nox-results/findings.json \
             --baseline "${WORKDIR}/.nox/baseline.json" --github "${strict[@]}"
+      - name: Gate on findings without a recorded reason
+        # Off unless the caller asks (nox-require-reasons). nox's exit code and
+        # ci-gate accept any waiver; this one also asks why. The finding does
+        # not say, so the reason is looked up where it was recorded: the
+        # baseline entry, the nox:ignore at the site, or the VEX statement.
+        # Findings nox never produces (scan.exclude, disabled rules) are not
+        # seen here.
+        if: always()
+        env:
+          REQUIRE_REASONS: ${{ inputs.nox-require-reasons }}
+          WORKDIR: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          case "$REQUIRE_REASONS" in
+            false) exit 0 ;;
+            true) ;;
+            *) echo "::error::nox-require-reasons must be true or false, got '$REQUIRE_REASONS'"; exit 1 ;;
+          esac
+          python3 -I - <<'PY'
+          import datetime, json, os, re, subprocess, sys
+
+          workdir = os.environ['WORKDIR'] or '.'
+          here = lambda p: p if os.path.isabs(p) else os.path.join(workdir, p)
+
+          def stop(message):
+              print('::error::' + message)
+              sys.exit(1)
+
+          def read_json(path):
+              try:
+                  with open(path, encoding='utf-8') as f:
+                      return json.load(f)
+              except (OSError, ValueError) as error:
+                  stop(f'cannot read {path}: {error}')
+
+          findings = read_json('nox-results/findings.json')
+          findings = findings.get('findings') if isinstance(findings, dict) else None
+          if not isinstance(findings, list):
+              stop('nox-results/findings.json has no list of findings')
+
+          policy = {}
+          if os.path.exists(here('.nox.yaml')):
+              out = subprocess.run(
+                  ['ruby', '-ryaml', '-rjson', '-e',
+                   'puts JSON.generate(YAML.safe_load(File.read(ARGV[0]), aliases: true) || {})',
+                   here('.nox.yaml')], capture_output=True, text=True)
+              if out.returncode:
+                  stop('cannot read .nox.yaml: ' + ' '.join(out.stderr.split())[:300])
+              policy = json.loads(out.stdout).get('policy') or {}
+
+          said = lambda v: isinstance(v, str) and v.strip() != ''
+
+          def live(entry):
+              end = entry.get('expires_at')
+              if not end:
+                  return True
+              end = datetime.datetime.fromisoformat(end.replace('Z', '+00:00'))
+              return end > datetime.datetime.now(datetime.timezone.utc)
+
+          baseline_path = here(policy.get('baseline_path') or '.nox/baseline.json')
+          reasoned = set()
+          if os.path.exists(baseline_path):
+              for entry in read_json(baseline_path).get('entries') or []:
+                  if said(entry.get('reason')) and live(entry):
+                      reasoned.add(entry.get('fingerprint'))
+
+          directive = re.compile(r'(?://|#|--|/\*|<!--)\s*nox:(?:ignore|disable)\s+([\w-]+(?:[,\s]+\w+-[\w-]+)*)\s*(?:--(?!>)\s*(.*))?')
+          comment = ('//', '#', '--', '/*', '<!--')
+
+          def site_reason(path, line, rule):
+              try:
+                  with open(here(path), encoding='utf-8', errors='replace') as f:
+                      lines = f.read().split('\n')
+              except OSError:
+                  return False
+              # The finding's own line, then the directive comments above it.
+              at = line - 1
+              while 0 <= at < len(lines):
+                  text = lines[at].strip()
+                  found = directive.search(text)
+                  if found and rule in re.split(r'[,\s]+', found[1]):
+                      reason = re.sub(r'expires:\d{4}-\d{2}-\d{2}', '', found[2] or '')
+                      reason = re.sub(r'(\*/|-->)\s*$', '', reason.strip())
+                      if said(reason):
+                          return True
+                  at -= 1
+                  if at < 0:
+                      break
+                  above = lines[at].strip()
+                  if above and not (above.startswith(comment) and directive.search(above)):
+                      break
+              return False
+
+          vex_ok = False
+          if policy.get('vex_path'):
+              statements = read_json(here(policy['vex_path'])).get('statements') or []
+              words = ('justification', 'impact_statement', 'status_notes', 'action_statement')
+              vex_ok = all(any(said(s.get(w)) for w in words)
+                           for s in statements if s.get('status') in ('not_affected', 'fixed'))
+
+          missing = []
+          for f in findings:
+              status = f.get('Status') or ''
+              where = f.get('Location') or {}
+              path, line, rule = where.get('FilePath', ''), where.get('StartLine', 0), f.get('RuleID', '')
+              if status == 'baselined':
+                  prints = [f.get('Fingerprint')] + (f.get('AliasFingerprints') or [])
+                  why = '' if reasoned.intersection(prints) else 'its baseline entry records no reason'
+              elif status == 'suppressed':
+                  why = '' if site_reason(path, line, rule) else 'its nox:ignore records no reason (-- why)'
+              elif status in ('vex_not_affected', 'vex_fixed'):
+                  why = '' if vex_ok else 'a VEX statement records no justification'
+              else:
+                  why = 'nothing waives it'
+              if why:
+                  missing.append(' '.join(f"{f.get('Severity')} {rule} {path}:{line} - {why}".split()))
+
+          print(f'findings: {len(findings)}, without a recorded reason: {len(missing)}')
+          if missing:
+              for row in missing:
+                  print('  ' + row)
+              stop('Fix these, or record why each is accepted: nox baseline add -reason, '
+                   'a "nox:ignore RULE -- reason" at the site, or a VEX justification.')
+          PY
       - name: Upload nox artifacts
         if: always() && hashFiles('nox-results/**') != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
